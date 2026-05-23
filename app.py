@@ -1,1247 +1,855 @@
+# pyrefly: ignore [missing-import]
 import streamlit as st
 import pandas as pd
 import numpy as np
+# pyrefly: ignore [missing-import]
 import yfinance as yf
 from datetime import date, timedelta
+# pyrefly: ignore [missing-import]
 from plotly import graph_objs as go
+# pyrefly: ignore [missing-import]
 from plotly.subplots import make_subplots
-from sklearn.preprocessing import MinMaxScaler
+# pyrefly: ignore [missing-import]
+from sklearn.preprocessing import RobustScaler
+# pyrefly: ignore [missing-import]
 from sklearn.metrics import mean_squared_error, r2_score
+# pyrefly: ignore [missing-import]
+import tensorflow as tf
+# pyrefly: ignore [missing-import]
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Dense, LSTM, Dropout, GRU
+# pyrefly: ignore [missing-import]
+from tensorflow.keras.layers import LSTM, Dense, Dropout, Input
+# pyrefly: ignore [missing-import]
 from tensorflow.keras.callbacks import EarlyStopping
 import warnings
 warnings.filterwarnings('ignore')
 
-# --- Page Configuration ---
-st.set_page_config(
-    page_title="QuantEdge | AI Forecast",
-    page_icon="🤖",
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
+# ========================================
+# MONKEY-PATCH FOR KERAS NAME_SCOPE BUG IN STREAMLIT
+# ========================================
+try:
+    from keras.src.backend.common.name_scope import name_scope
+    original_exit = name_scope.__exit__
+    
+    def patched_exit(self, *args, **kwargs):
+        if self._pop_on_exit:
+            from keras.src.backend.common import global_state
+            name_scope_stack = global_state.get_global_attribute("name_scope_stack")
+            if name_scope_stack is not None and len(name_scope_stack) > 0:
+                name_scope_stack.pop()
+                
+    name_scope.__exit__ = patched_exit
+except Exception as e:
+    pass
 
-# --- Optimized CSS ---
+# ========================================
+# CONFIG
+# ========================================
+st.set_page_config(page_title="QuantEdge AI", page_icon="💹", layout="wide", initial_sidebar_state="collapsed")
+
 st.markdown("""
 <style>
-    /* Optimized CSS with better performance */
-    :root {
-        --bg-primary: #0E1117;
-        --bg-secondary: #1B2133;
-        --border-color: #2C344B;
-        --text-primary: #FAFAFA;
-        --text-secondary: #888;
-        --accent-blue: #4A90E2;
-        --accent-green: #28a745;
-        --accent-red: #dc3545;
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    
+    * {
+        font-family: 'Inter', sans-serif;
+    }
+
+    /* Main background */
+    .stApp {
+        background-color: #f8fafc;
+        color: #1e293b;
     }
     
-    .main .block-container {
-        padding: 2rem 1rem;
-        max-width: 100%;
-    }
-    
-    /* Universal card styling */
-    .card {
-        background-color: var(--bg-secondary);
-        border-radius: 10px;
-        border: 1px solid var(--border-color);
+    /* Premium Metric Cards */
+    div[data-testid="stMetric"] {
+        background: white;
         padding: 1.5rem;
-        margin-bottom: 1rem;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-        color: var(--text-primary);
-        transition: transform 0.2s, box-shadow 0.2s;
+        border-radius: 16px;
+        border: 1px solid #e2e8f0;
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+        transition: transform 0.2s ease;
     }
-    
-    .card:hover {
-        transform: translateY(-3px);
-        box-shadow: 0 6px 20px rgba(0, 163, 255, 0.15);
+    div[data-testid="stMetric"]:hover {
+        transform: translateY(-2px);
     }
-    
-    /* Metric cards */
-    .metric-card {
-        text-align: center;
-        height: 100%;
-    }
-    
-    .metric-card h4 {
-        color: var(--text-secondary);
-        font-size: 0.9rem;
-        margin-bottom: 0.5rem;
-    }
-    
-    .metric-card p {
+    div[data-testid="stMetricValue"] {
         font-size: 1.8rem;
         font-weight: 700;
-        margin: 0;
+        color: #2563eb;
+    }
+    div[data-testid="stMetricDelta"] {
+        font-size: 0.9rem;
+        font-weight: 500;
     }
     
-    /* Market mover cards */
-    .mover-card {
-        cursor: pointer;
-        text-align: center;
-        padding: 1rem;
-        background: linear-gradient(135deg, var(--bg-secondary) 0%, #252B42 100%);
+    /* Sidebar styling */
+    section[data-testid="stSidebar"] {
+        background-color: white !important;
+        border-right: 1px solid #e2e8f0;
     }
-    
-    .mover-card:hover {
-        background: linear-gradient(135deg, #252B42 0%, var(--bg-secondary) 100%);
-    }
-    
-    .mover-symbol {
-        font-weight: bold;
-        font-size: 1.1rem;
-        margin-bottom: 0.5rem;
-    }
-    
-    .gainer { color: var(--accent-green); }
-    .loser { color: var(--accent-red); }
-    
-    /* Company header */
-    .company-header {
-        display: flex;
-        align-items: center;
-        gap: 1.5rem;
-        margin-bottom: 2rem;
-    }
-    
-    .company-logo {
-        width: 60px;
-        height: 60px;
-        border-radius: 50%;
-        object-fit: contain;
-        background: white;
-        padding: 2px;
+    .stTextInput > div > div > input {
+        border-radius: 10px;
     }
     
     /* Buttons */
-    .stButton>button {
-        background: linear-gradient(135deg, var(--accent-blue) 0%, #5BA0F2 100%);
+    div.stButton > button {
+        background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
         color: white;
         border: none;
-        border-radius: 8px;
-        padding: 0.5rem 1.5rem;
+        border-radius: 12px;
         font-weight: 600;
-        transition: all 0.3s;
+        padding: 0.6rem 1.2rem;
+        transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+        width: 100%;
+    }
+    div.stButton > button:hover {
+        transform: scale(1.02);
+        box-shadow: 0 10px 15px -3px rgba(59, 130, 246, 0.3);
+        color: white;
     }
     
-    .stButton>button:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 5px 15px rgba(74, 144, 226, 0.3);
-    }
-    
-    /* Tabs optimization */
+    /* Tabs */
     .stTabs [data-baseweb="tab-list"] {
-        gap: 1rem;
-        border-bottom: 2px solid var(--border-color);
+        gap: 2rem;
+        background-color: transparent;
+    }
+    .stTabs [data-baseweb="tab"] {
+        height: 50px;
+        white-space: pre;
+        background-color: transparent;
+        border-radius: 4px 4px 0px 0px;
+        color: #64748b;
+        font-weight: 500;
+    }
+    .stTabs [aria-selected="true"] {
+        color: #2563eb !important;
+        border-bottom-color: #2563eb !important;
+    }
+
+    /* Expander */
+    .streamlit-expanderHeader {
+        background-color: white;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
     }
     
-    .stTabs [aria-selected="true"] {
-        background: var(--bg-secondary);
-        border-bottom: 3px solid var(--accent-blue);
+    /* Timeframe Selection Buttons */
+    .stHorizontalBlock div[data-testid="stVerticalBlock"] > div > div > div.stButton > button {
+        background: white !important;
+        color: #64748b !important;
+        border: 1px solid #e2e8f0 !important;
+        padding: 0.4rem 1rem !important;
+        font-size: 0.85rem !important;
     }
+    .stHorizontalBlock div[data-testid="stVerticalBlock"] > div > div > div.stButton > button:hover {
+        border-color: #3b82f6 !important;
+        color: #3b82f6 !important;
+    }
+    
+    /* Loading Pulse Animation */
+    @keyframes pulse {
+        0% { opacity: 0.4; transform: scale(0.98); }
+        50% { opacity: 1; transform: scale(1); }
+        100% { opacity: 0.4; transform: scale(0.98); }
+    }
+    .loading-pulse {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 4rem;
+        background: white;
+        border-radius: 24px;
+        border: 1px solid #e2e8f0;
+        animation: pulse 2s infinite ease-in-out;
+    }
+
+    /* Hide default Streamlit footer */
+    footer {visibility: hidden;}
+    #MainMenu {visibility: hidden;}
 </style>
 """, unsafe_allow_html=True)
 
-# --- Constants ---
-START_DATE = "2015-01-01"
-TODAY = date.today()
 TIME_STEP = 60
+MAX_PRED_DAYS = 30
 
-# --- Session State Management ---
 def init_session_state():
-    """Initialize all session state variables"""
     defaults = {
-        'forecast_data': None,
-        'evaluation_data': None,
-        'moving_averages': [],
-        'ma_id_counter': 0,
-        'current_ticker': "",
-        'selected_from_movers': False
+        'forecast_data': None, 'evaluation_data': None,
+        'moving_averages': [], 'ma_id_counter': 0,
+        'current_ticker': "", 'selected_from_movers': False,
+        'current_topic': "Analysis", 'current_period': "max",
+        'chart_type': "Candlestick"
     }
-    for key, value in defaults.items():
-        if key not in st.session_state:
-            st.session_state[key] = value
-
+    for k, v in defaults.items():
+        if k not in st.session_state: st.session_state[k] = v
 init_session_state()
 
-# --- Optimized Data Fetching ---
-@st.cache_data(ttl=86400)
-def get_market_tickers(market_name):
-    """Unified function to get market tickers with fallback options"""
-    tickers = {
-
-    "S&P 500": [
-
-    'A', 'AAL', 'AAPL', 'ABBV', 'ABNB', 'ABT', 'ACGL', 'ACN', 'ADBE', 'ADI',
-
-    'ADM', 'ADP', 'ADSK', 'AEE', 'AEP', 'AES', 'AFL', 'AIG', 'AIZ', 'AJG',
-
-    'AKAM', 'ALB', 'ALGN', 'ALK', 'ALL', 'ALLE', 'AMAT', 'AMCR', 'AMD', 'AME',
-
-    'AMGN', 'AMP', 'AMT', 'AMZN', 'ANET', 'ANSS', 'AON', 'AOS', 'APA', 'APD',
-
-    'APH', 'APO', 'APP', 'APTV', 'ARE', 'AVB', 'AVGO', 'AVY', 'AWK', 'AXON',
-
-    'AXP', 'AZO', 'BA', 'BAC', 'BALL', 'BAX', 'BBWI', 'BBY', 'BDX', 'BEN',
-
-    'BF.B', 'BG', 'BIIB', 'BIO', 'BK', 'BKNG', 'BKR', 'BLK', 'BLDR', 'BMY',
-
-    'BR', 'BRK.B', 'BRO', 'BSX', 'BWA', 'BX', 'BXP', 'C', 'CAG', 'CAH',
-
-    'CAT', 'CB', 'CBOE', 'CBRE', 'CCI', 'CCL', 'CDNS', 'CDW', 'CE', 'CEG',
-
-    'CF', 'CFG', 'CHD', 'CHRW', 'CHTR', 'CI', 'CINF', 'CL', 'CLX', 'CMA',
-
-    'CMCSA', 'CME', 'CMG', 'CMI', 'CMS', 'CNC', 'CNP', 'COF', 'COIN', 'COO',
-
-    'COP', 'COST', 'CPAY', 'CPB', 'CPRT', 'CPT', 'CRL', 'CRM', 'CRWD', 'CSCO',
-
-    'CSGP', 'CSX', 'CTAS', 'CTLT', 'CTRA', 'CTSH', 'CVS', 'CVX', 'CZR', 'D',
-
-    'DAL', 'DASH', 'DD', 'DDOG', 'DE', 'DECK', 'DFS', 'DG', 'DGX', 'DHI',
-
-    'DHR', 'DIS', 'DLR', 'DLTR', 'DOV', 'DOW', 'DPZ', 'DRI', 'DTE', 'DUK',
-
-    'DVA', 'DVN', 'DXCM', 'EA', 'EBAY', 'ECL', 'ED', 'EFX', 'EIX', 'EL',
-
-    'ELV', 'EMN', 'EMR', 'ENPH', 'EOG', 'EPAM', 'EQIX', 'EQR', 'EQT', 'ERJ',
-
-    'ES', 'ESS', 'ETN', 'ETR', 'ETSY', 'EVA', 'EW', 'EWBC', 'EXC', 'EXPD',
-
-    'EXPE', 'EXR', 'F', 'FANG', 'FAST', 'FCX', 'FDS', 'FDX', 'FE', 'FFIV',
-
-    'FI', 'FICO', 'FIS', 'FITB', 'FLT', 'FMC', 'FOX', 'FOXA', 'FRT', 'FSLR',
-
-    'FTNT', 'FTV', 'GD', 'GE', 'GEHC', 'GEV', 'GEN', 'GILD', 'GIS', 'GL',
-
-    'GLW', 'GM', 'GNRC', 'GOOG', 'GOOGL', 'GPC', 'GPN', 'GRMN', 'GS', 'GWW',
-
-    'HAL', 'HAS', 'HBAN', 'HCA', 'HD', 'HES', 'HIG', 'HII', 'HLT', 'HOLX',
-
-    'HON', 'HPE', 'HPQ', 'HRL', 'HSIC', 'HST', 'HSY', 'HUBB', 'HWM', 'IBM',
-
-    'ICE', 'IDXX', 'IEX', 'IFF', 'ILMN', 'INCY', 'INTC', 'INTU', 'INVH', 'IP',
-
-    'IPG', 'IQV', 'IR', 'IRM', 'ISRG', 'IT', 'ITW', 'IVZ', 'J', 'JBL',
-
-    'JCI', 'JCP', 'JD', 'JEF', 'JNJ', 'JPM', 'K', 'KDP', 'KEX', 'KEY',
-
-    'KEYS', 'KHC', 'KIM', 'KLAC', 'KMB', 'KMI', 'KMX', 'KO', 'KR', 'KSU',
-
-    'L', 'LAD', 'LDOS', 'LEN', 'LH', 'LHX', 'LIN', 'LKQ', 'LLY', 'LMT',
-
-    'LNT', 'LOW', 'LRCX', 'LULU', 'LUV', 'LVS', 'LW', 'LYB', 'LYV', 'MA',
-
-    'MAA', 'MAR', 'MAS', 'MCD', 'MCHP', 'MCK', 'MCO', 'MDLZ', 'MDT', 'MET',
-
-    'META', 'MGM', 'MHK', 'MKC', 'MKTX', 'MLM', 'MMC', 'MMM', 'MNST', 'MO',
-
-    'MOS', 'MPC', 'MPWR', 'MRK', 'MRNA', 'MRO', 'MS', 'MSCI', 'MSFT', 'MSI',
-
-    'MTB', 'MTCH', 'MTD', 'MU', 'NCLH', 'NDAQ', 'NEE', 'NEM', 'NFLX', 'NI',
-
-    'NKE', 'NOC', 'NOW', 'NRG', 'NSC', 'NTAP', 'NTRS', 'NUE', 'NVDA', 'NVR',
-
-    'NWS', 'NWSA', 'NXPI', 'O', 'ODFL', 'OGN', 'OKE', 'OMC', 'ON', 'ORCL',
-
-    'ORLY', 'OXY', 'PANW', 'PARA', 'PAYC', 'PAYX', 'PCAR', 'PCG', 'PDD', 'PEG',
-
-    'PEP', 'PFE', 'PFG', 'PG', 'PGR', 'PH', 'PHM', 'PKG', 'PLD', 'PLTR',
-
-    'PM', 'PNC', 'PNR', 'PNW', 'PODD', 'POOL', 'PPG', 'PPL', 'PRU', 'PSA',
-
-    'PSX', 'PTC', 'PWR', 'PXD', 'PYPL', 'QCOM', 'QRVO', 'RCL', 'REG', 'REGN',
-
-    'RF', 'RHI', 'RJF', 'RL', 'RMD', 'ROK', 'ROL', 'ROP', 'ROST', 'RSG',
-
-    'RTX', 'RVTY', 'SBAC', 'SBUX', 'SCHW', 'SCL', 'SCRM', 'SEE', 'SHW', 'SJM',
-
-    'SLB', 'SLG', 'SNA', 'SNPS', 'SO', 'SPG', 'SPGI', 'SRE', 'STE', 'STT',
-
-    'STX', 'STZ', 'SUI', 'SWK', 'SWKS', 'SYF', 'SYK', 'SYY', 'T', 'TAP',
-
-    'TDG', 'TDY', 'TECH', 'TEL', 'TER', 'TFC', 'TFX', 'TGT', 'TJX', 'TMO',
-
-    'TMUS', 'TPR', 'TRGP', 'TRMB', 'TROW', 'TRV', 'TSCO', 'TSLA', 'TSN', 'TT',
-
-    'TTWO', 'TXN', 'TXT', 'TYL', 'UAL', 'UBER', 'UDR', 'UHS', 'ULTA', 'UNH',
-
-    'UNP', 'UPS', 'URI', 'USB', 'V', 'VEEV', 'VFC', 'VICI', 'VLO', 'VMC',
-
-    'VRSK', 'VRSN', 'VRTX', 'VTR', 'VTRS', 'VZ', 'WAB', 'WAT', 'WBA', 'WBD',
-
-    'WDC', 'WEC', 'WELL', 'WFC', 'WHR', 'WM', 'WMB', 'WMT', 'WRB', 'WRK',
-
-    'WST', 'WY', 'WYNN', 'X', 'XEL', 'XOM', 'XRAY', 'XYL', 'YUM', 'ZBH',
-
-    'ZBRA', 'ZION', 'ZTS'
-
-],
-
-    "NASDAQ 100": [
-
-    'AAPL', 'MSFT', 'AMZN', 'NVDA', 'GOOGL', 'GOOG', 'META', 'AVGO', 'TSLA', 'COST',
-
-    'AMD', 'PEP', 'ADBE', 'CSCO', 'NFLX', 'INTC', 'TMUS', 'CMCSA', 'QCOM', 'INTU',
-
-    'TXN', 'AMGN', 'HON', 'AMAT', 'BKNG', 'SBUX', 'ISRG', 'GILD', 'LRCX', 'ADI',
-
-    'ADP', 'VRTX', 'REGN', 'MDLZ', 'PYPL', 'PANW', 'SNPS', 'CDNS', 'ASML', 'MAR',
-
-    'KLAC', 'MU', 'MNST', 'CSX', 'MELI', 'CTAS', 'ORLY', 'AEP', 'FTNT', 'CRWD',
-
-    'PCAR', 'DXCM', 'KDP', 'MRNA', 'ABNB', 'KHC', 'PAYX', 'IDXX', 'WDAY', 'LULU',
-
-    'CEG', 'EXC', 'ROST', 'ODFL', 'BIIB', 'GEHC', 'DDOG', 'CPRT', 'FAST', 'GFS',
-
-    'BKR', 'CTSH', 'VRSK', 'ON', 'CSGP', 'SGEN', 'XEL', 'MCHP', 'AZN', 'SIRI',
-
-    'ENPH', 'EA', 'ILMN', 'ADSK', 'WBD', 'PDD', 'JD', 'ZM', 'TEAM', 'MRVL',
-
-    'WBA', 'ALGN', 'DLTR', 'FANG', 'EBAY', 'ZM', 'ANSS', 'ZS', 'CHTR', 'PCAR'
-
-],
-
-    "NIFTY 50": [
-
-    'ADANIENT.NS', 'ADANIPORTS.NS', 'APOLLOHOSP.NS', 'ASIANPAINT.NS', 'AXISBANK.NS',
-
-    'BAJAJ-AUTO.NS', 'BAJFINANCE.NS', 'BAJAJFINSV.NS', 'BPCL.NS', 'BHARTIARTL.NS',
-
-    'BRITANNIA.NS', 'CIPLA.NS', 'COALINDIA.NS', 'DIVISLAB.NS', 'DRREDDY.NS',
-
-    'EICHERMOT.NS', 'GRASIM.NS', 'HCLTECH.NS', 'HDFCBANK.NS', 'HDFCLIFE.NS',
-
-    'HEROMOTOCO.NS', 'HINDALCO.NS', 'HINDUNILVR.NS', 'ICICIBANK.NS', 'ITC.NS',
-
-    'INDUSINDBK.NS', 'INFY.NS', 'JSWSTEEL.NS', 'KOTAKBANK.NS', 'LTIM.NS',
-
-    'LT.NS', 'M&M.NS', 'MARUTI.NS', 'NTPC.NS', 'NESTLEIND.NS', 'ONGC.NS',
-
-    'POWERGRID.NS', 'RELIANCE.NS', 'SBILIFE.NS', 'SBIN.NS', 'SUNPHARMA.NS',
-
-    'TCS.NS', 'TATACONSUM.NS', 'TATAMOTORS.NS', 'TATASTEEL.NS', 'TECHM.NS',
-
-    'TITAN.NS', 'UPL.NS', 'ULTRACEMCO.NS', 'WIPRO.NS'
-
-]
-
-}
+def show_loading():
+    st.markdown("""
+        <div class="loading-pulse">
+            <div style="font-size: 3rem; margin-bottom: 1rem">💹</div>
+            <div style="font-size: 1.25rem; font-weight: 600; color: #1e293b">Processing Market Data...</div>
+            <div style="font-size: 0.9rem; color: #64748b">Fetching latest records and calculating indicators</div>
+        </div>
+    """, unsafe_allow_html=True)
+
+# ========================================
+# DATA LOADER
+# ========================================
+@st.cache_data(ttl=600)
+def load_data(ticker_input: str, period="max"):
+    tickers_to_try = [ticker_input]
+    if not ticker_input.endswith(".NS") and len(ticker_input) <= 10:
+        tickers_to_try.append(f"{ticker_input}.NS")
     
-    try:
-        # Try to fetch dynamically if you have the libraries
-        if market_name == "NIFTY 50":
-            url = "https://archives.nseindia.com/content/indices/ind_nifty50list.csv"
-            df = pd.read_csv(url)
-            return (df['Symbol'] + ".NS").tolist()
-    except:
-        pass
+    # Mapping periods to intervals
+    interval_map = {
+        "1d": "5m", "5d": "15m", "1mo": "1d", "3mo": "1d", "6mo": "1d", "1y": "1d", "5y": "1d", "max": "1d"
+    }
+    interval = interval_map.get(period, "1d")
     
-    return tickers.get(market_name, [])
-
-@st.cache_data(ttl=3600)
-def load_data(ticker_input: str):
-    """Optimized data loading with better error handling"""
-    try:
-        # Handle ticker variations
-        tickers_to_try = [ticker_input]
-        if not ticker_input.endswith(".NS") and len(ticker_input) <= 10:
-            tickers_to_try.append(f"{ticker_input}.NS")
-        
-        for ticker in tickers_to_try:
-            try:
-                stock = yf.Ticker(ticker)
-                df = stock.history(start=START_DATE, end=TODAY)
-                
-                if not df.empty:
-                    df.reset_index(inplace=True)
+    for ticker in tickers_to_try:
+        try:
+            stock = yf.Ticker(ticker)
+            df = stock.history(period=period, interval=interval, prepost=True, auto_adjust=False, actions=False)
+            if not df.empty:
+                df.reset_index(inplace=True)
+                if 'Date' in df.columns:
                     df['Date'] = pd.to_datetime(df['Date']).dt.tz_localize(None)
-                    
-                    # Get info with timeout
-                    info = stock.info if hasattr(stock, 'info') else {}
-                    
-                    return df, info, ticker
-            except:
-                continue
+                elif 'Datetime' in df.columns:
+                    df['Date'] = pd.to_datetime(df['Datetime']).dt.tz_localize(None)
                 
-        return None, None, None
-    except Exception as e:
-        st.error(f"Error loading data: {e}")
-        return None, None, None
+                info = stock.info
+                return df, info, ticker
+        except Exception as e:
+            continue
+    return None, None, None
 
-@st.cache_data(ttl=300)
-def get_market_movers(tickers):
-    """Optimized market movers fetching"""
-    if not tickers:
-        return pd.Series(dtype='float64'), pd.Series(dtype='float64')
+# ========================================
+# MODEL AND PREDICTION (ENHANCED)
+# ========================================
+def generate_features(df_input):
+    df = df_input.copy()
+    df["log_close"] = np.log(df["Close"])
+    df["log_ret"] = df["log_close"].diff()
+    df["sma_20"] = df["Close"].rolling(20).mean()
+    df["sma_20_ratio"] = df["Close"] / df["sma_20"].replace(0, 1) - 1.0
     
-    try:
-        # Fetch in smaller batches for better performance
-        batch_size = 10
-        all_changes = {}
-        
-        for i in range(0, len(tickers[:20]), batch_size):  # Limit to 20 tickers
-            batch = tickers[i:i+batch_size]
-            data = yf.download(batch, period="2d", progress=False, threads=True)['Close']
-            
-            if not data.empty and len(data) >= 2:
-                if isinstance(data, pd.DataFrame):
-                    for col in data.columns:
-                        pct_change = (data[col].iloc[-1] - data[col].iloc[-2]) / data[col].iloc[-2] * 100
-                        all_changes[col] = pct_change
-                else:
-                    ticker = batch[0]
-                    pct_change = (data.iloc[-1] - data.iloc[-2]) / data.iloc[-2] * 100
-                    all_changes[ticker] = pct_change
-        
-        changes_series = pd.Series(all_changes)
-        gainers = changes_series.nlargest(5)
-        losers = changes_series.nsmallest(5)
-        
-        return gainers, losers
-    except:
-        return pd.Series(dtype='float64'), pd.Series(dtype='float64')
-
-# --- Optimized Model Training ---
-@st.cache_resource
-def get_trained_model(_df):  # Note the underscore to prevent hashing issues
-    """Optimized LSTM model with early stopping"""
-    try:
-        close_data = _df[['Close']].values
-        
-        if len(close_data) < TIME_STEP * 2:
-            return None, None
-        
-        scaler = MinMaxScaler(feature_range=(0, 1))
-        scaled_data = scaler.fit_transform(close_data)
-        
-        train_size = int(len(scaled_data) * 0.8)
-        train_data = scaled_data[:train_size]
-        
-        X_train, y_train = [], []
-        for i in range(TIME_STEP, len(train_data)):
-            X_train.append(train_data[i-TIME_STEP:i, 0])
-            y_train.append(train_data[i, 0])
-        
-        if len(X_train) < 10:
-            return None, None
-        
-        X_train = np.array(X_train).reshape(-1, TIME_STEP, 1)
-        y_train = np.array(y_train)
-        
-        # Optimized model architecture
-        model = Sequential([
-            LSTM(64, return_sequences=True, input_shape=(TIME_STEP, 1)),
-            Dropout(0.2),
-            LSTM(32, return_sequences=False),
-            Dropout(0.2),
-            Dense(16, activation='relu'),
-            Dense(1)
-        ])
-        
-        model.compile(optimizer='adam', loss='mse', metrics=['mae'])
-        
-        # Early stopping to prevent overfitting
-        early_stop = EarlyStopping(monitor='loss', patience=5, restore_best_weights=True)
-        
-        model.fit(X_train, y_train, 
-                 batch_size=32, 
-                 epochs=50, 
-                 verbose=0,
-                 callbacks=[early_stop],
-                 validation_split=0.1)
-        
-        return model, scaler
-    except Exception as e:
-        st.error(f"Model training error: {e}")
-        return None, None
-
-def add_technical_indicators(df, moving_averages):
-    """Optimized technical indicators calculation"""
-    df = df.copy()
-    
-    # Moving averages
-    for ma in moving_averages:
-        col_name = f"{ma['type']}{ma['period']}"
-        if ma['type'] == 'SMA':
-            df[col_name] = df['Close'].rolling(window=ma['period'], min_periods=1).mean()
-        elif ma['type'] == 'EMA':
-            df[col_name] = df['Close'].ewm(span=ma['period'], adjust=False).mean()
+    df["vol_sma_20"] = df["Volume"].rolling(20).mean()
+    df["vol_ratio"] = df["Volume"] / df["vol_sma_20"].replace(0, 1)
     
     # RSI
-    delta = df['Close'].diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-    rs = gain / loss
-    df['RSI'] = 100 - (100 / (1 + rs))
-    
-    # Bollinger Bands
-    sma20 = df['Close'].rolling(window=20).mean()
-    std20 = df['Close'].rolling(window=20).std()
-    df['BB_Upper'] = sma20 + (std20 * 2)
-    df['BB_Lower'] = sma20 - (std20 * 2)
+    delta = df["Close"].diff()
+    up = delta.clip(lower=0).rolling(14).mean()
+    down = (-delta.clip(upper=0)).rolling(14).mean()
+    df["rsi_14"] = 100 - (100 / (1 + up/down).replace(0, 1))
     
     # MACD
-    exp1 = df['Close'].ewm(span=12, adjust=False).mean()
-    exp2 = df['Close'].ewm(span=26, adjust=False).mean()
-    df['MACD'] = exp1 - exp2
-    df['MACD_Signal'] = df['MACD'].ewm(span=9, adjust=False).mean()
+    ema12 = df["Close"].ewm(span=12, adjust=False).mean()
+    ema26 = df["Close"].ewm(span=26, adjust=False).mean()
+    df["macd"] = ema12 - ema26
+    df["macd_ratio"] = df["macd"] / df["Close"].replace(0, 1)
     
-    return df
+    for lag in range(1, 6):
+        df[f"ret_lag_{lag}"] = df["log_ret"].shift(lag)
+        df[f"vol_lag_{lag}"] = df["vol_ratio"].shift(lag)
+        
+    feature_cols = ["log_ret", "vol_ratio", "sma_20_ratio", "rsi_14", "macd_ratio"] + \
+                   [f"ret_lag_{i}" for i in range(1,6)] + \
+                   [f"vol_lag_{i}" for i in range(1,6)]
+                   
+    return df, feature_cols
 
-# --- UI Components ---
-def render_metric_card(title, value):
-    """Render metric card"""
-    st.markdown(f'''
-        <div class="card metric-card">
-            <h4>{title}</h4>
-            <p>{value}</p>
-        </div>
-    ''', unsafe_allow_html=True)
-
-def render_mover_card(ticker, change, is_gainer):
-    """Render clickable market mover card"""
-    symbol = "▲" if is_gainer else "▼"
-    css_class = "gainer" if is_gainer else "loser"
-    clean_ticker = ticker.replace(".NS", "")
-    
-    # Create unique key for button
-    button_key = f"mover_{clean_ticker}_{change:.2f}".replace(".", "_")
-    
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        st.markdown(f'''
-            <div class="card mover-card">
-                <div class="mover-symbol">{clean_ticker}</div>
-                <div class="{css_class}">{symbol} {change:.2f}%</div>
-            </div>
-        ''', unsafe_allow_html=True)
-    with col2:
-        if st.button("📊", key=button_key, help=f"Load {clean_ticker}"):
-            st.session_state.current_ticker = clean_ticker
-            st.session_state.selected_from_movers = True
-            st.rerun()
-
-def create_prediction_gauge(df_forecast, latest_price):
-    """Create prediction gauge chart"""
-    if df_forecast.empty or latest_price is None:
-        return None
-    
-    final_price = df_forecast['Forecast'].iloc[-1]
-    pct_change = ((final_price - latest_price) / latest_price) * 100
-    
-    # Determine rating
-    if pct_change > 5:
-        rating, value = "Strong Buy", 5
-    elif pct_change > 1:
-        rating, value = "Buy", 4
-    elif pct_change < -5:
-        rating, value = "Strong Sell", 1
-    elif pct_change < -1:
-        rating, value = "Sell", 2
+def get_lstm_model(df_raw: pd.DataFrame):
+    # Slice raw data to the last 500 rows (approx. 2 years of daily data) to keep training fast and relevant
+    if len(df_raw) > 500:
+        df_train_raw = df_raw.tail(500).copy()
     else:
-        rating, value = "Hold", 3
+        df_train_raw = df_raw.copy()
+        
+    df, feature_cols = generate_features(df_train_raw)
+    close_series = df["Close"].copy()
+    df_clean = df[feature_cols].dropna()
+    if len(df_clean) < TIME_STEP + 50:
+        return None, None, None, None, None
+
+    from sklearn.preprocessing import RobustScaler
+    scaler = RobustScaler()
+    scaled = scaler.fit_transform(df_clean)
     
-    fig = go.Figure(go.Indicator(
-        mode="gauge+number+delta",
-        value=value,
-        delta={'reference': 3, 'relative': False},
-        domain={'x': [0, 1], 'y': [0, 1]},
-        title={'text': f"<b>{rating}</b>", 'font': {'size': 24}},
-        gauge={
-            'axis': {'range': [0, 6], 'tickwidth': 1},
-            'bar': {'color': "darkblue"},
-            'steps': [
-                {'range': [0, 2], 'color': '#ff4444'},
-                {'range': [2, 4], 'color': '#ffaa00'},
-                {'range': [4, 6], 'color': '#00ff00'}
-            ],
-            'threshold': {
-                'line': {'color': "red", 'width': 4},
-                'thickness': 0.75,
-                'value': value
-            }
+    import numpy as np
+    X, y = [], []
+    for i in range(TIME_STEP, len(scaled)):
+        X.append(scaled[i - TIME_STEP:i])
+        y.append(scaled[i, 0])
+    X, y = np.array(X), np.array(y)
+
+    split = int(0.85 * len(X))
+    X_train, X_val = X[:split], X[split:]
+    y_train, y_val = y[:split], y[split:]
+
+    model = Sequential([
+        Input(shape=(TIME_STEP, len(feature_cols))),
+        LSTM(64, return_sequences=True),
+        Dropout(0.1),
+        LSTM(32),
+        Dropout(0.1),
+        Dense(16, activation='relu'),
+        Dense(1)
+    ])
+    model.compile(optimizer='adam', loss='huber')
+    early = EarlyStopping(monitor='val_loss', patience=10, restore_best_weights=True)
+    model.fit(X_train, y_train, validation_data=(X_val, y_val),
+              epochs=80, batch_size=32, callbacks=[early], verbose=0)
+
+    # Calculate validation metrics (test set)
+    pred_scaled = model(X_val, training=False).numpy().flatten()
+    
+    # Avoid warning by passing DataFrame
+    dummy = pd.DataFrame(np.zeros((len(pred_scaled), len(feature_cols))), columns=feature_cols)
+    dummy.iloc[:, 0] = pred_scaled
+    pred_rets = scaler.inverse_transform(dummy)[:, 0]
+
+    # Convert to prices
+    df_clean_prices = close_series.dropna().values
+    test_indices = np.arange(split + TIME_STEP, len(scaled))
+    base_prices = df_clean_prices[test_indices - 1]
+    pred_prices = base_prices * np.exp(pred_rets)
+    actual_prices = df_clean_prices[test_indices]
+
+    from sklearn.metrics import mean_squared_error, r2_score
+    rmse = np.sqrt(mean_squared_error(actual_prices, pred_prices))
+    r2 = r2_score(actual_prices, pred_prices)
+    mae = np.mean(np.abs(actual_prices - pred_prices))
+    
+    if len(actual_prices) > 1:
+        actual_dirs = np.sign(np.diff(actual_prices))
+        pred_dirs = np.sign(np.diff(pred_prices))
+        dir_accuracy = np.mean(actual_dirs == pred_dirs) * 100
+    else:
+        dir_accuracy = 0
+
+    eval_metrics = {
+        'rmse': rmse,
+        'r2': max(0.0, r2),
+        'mae': mae,
+        'dir_accuracy': dir_accuracy,
+        'predictions': pred_prices,
+        'actual': actual_prices
+    }
+
+    last_close = close_series.dropna().iloc[-1]
+    return model, scaler, feature_cols, last_close, eval_metrics
+
+# ========================================
+# PREDICT
+# ========================================
+def predict_lstm(model, scaler, feature_cols, data, pred_days, last_close):
+    # Copy raw data, iteratively append predictions to it to keep features correctly recalculated
+    df_pred = data.copy()
+    
+    # We only need the last 100 days to calculate the 60-day sequence + technical indicators and lags
+    lookback = 100
+    df_pred = df_pred.tail(lookback).reset_index(drop=True)
+    
+    preds = []
+    
+    for step in range(pred_days):
+        # Generate features on the current dataframe state
+        df_feat, _ = generate_features(df_pred)
+        
+        # Get sequence of the last TIME_STEP rows
+        seq_df = df_feat[feature_cols].tail(TIME_STEP)
+        
+        # Scale (using DataFrame directly to prevent feature name warning)
+        seq_scaled = scaler.transform(seq_df)
+        seq_scaled = seq_scaled[np.newaxis, ...]  # Shape (1, TIME_STEP, num_features)
+        
+        # Predict return
+        pred_ret_scaled = model(seq_scaled, training=False).numpy()[0, 0]
+        
+        # Inverse transform to get actual return (using DataFrame to prevent warning)
+        dummy = pd.DataFrame(np.zeros((1, len(feature_cols))), columns=feature_cols)
+        dummy.iloc[0, 0] = pred_ret_scaled
+        pred_ret = scaler.inverse_transform(dummy)[0, 0]
+        
+        # Calculate next Close price
+        current_close = df_pred["Close"].iloc[-1]
+        new_close = current_close * np.exp(pred_ret)
+        preds.append(new_close)
+        
+        # Append predicted close and average volume for next day's recalculations
+        avg_vol = df_pred["Volume"].tail(20).mean()
+        new_row = {
+            "Date": df_pred["Date"].iloc[-1] + pd.Timedelta(days=1),
+            "Close": new_close,
+            "Volume": avg_vol,
+            "Open": new_close,
+            "High": new_close,
+            "Low": new_close
         }
-    ))
-    
-    fig.update_layout(
-        height=250,
-        margin={'t': 50, 'b': 0, 'l': 0, 'r': 0},
-        paper_bgcolor="rgba(0,0,0,0)",
-        font={'color': "white"}
-    )
-    
+        df_pred = pd.concat([df_pred, pd.DataFrame([new_row])], ignore_index=True)
+
+    return np.array(preds)
+
+
+
+# ========================================
+# UI HELPERS
+# ========================================
+def create_prediction_gauge(df_forecast, latest_price):
+    if df_forecast.empty: return None
+    final = df_forecast['Forecast'].iloc[-1]
+    pct = (final - latest_price) / latest_price * 100
+    rating = ("Strong Buy" if pct > 5 else "Buy" if pct > 1 else
+              "Strong Sell" if pct < -5 else "Sell" if pct < -1 else "Hold")
+    value = 5 if pct > 5 else 4 if pct > 1 else 1 if pct < -5 else 2 if pct < -1 else 3
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number+delta", value=value, delta={'reference': 3},
+        title={'text': f"<b>{rating}</b>", 'font': {'size': 20, 'color': '#1e293b'}},
+        gauge={'axis': {'range': [0, 6], 'tickwidth': 1, 'tickcolor': "#475569"},
+               'bar': {'color': "#2563eb"},
+               'bgcolor': "white",
+               'borderwidth': 2,
+               'bordercolor': "#e2e8f0",
+               'steps': [{'range': [0, 2], 'color': '#fee2e2'},
+                         {'range': [2, 4], 'color': '#ffedd5'},
+                         {'range': [4, 6], 'color': '#dcfce7'}]}))
+    fig.update_layout(height=280, margin=dict(t=80, b=20, l=30, r=30), 
+                      template='plotly_white', font={'family': "Inter"})
     return fig
 
-# --- Main Sidebar ---
+# ========================================
+# SIDEBAR
+# ========================================
 with st.sidebar:
-    st.title("🤖 QuantEdge AI")
+    st.markdown('<div style="padding: 1.5rem 0; text-align: center"><h1 style="margin:0; font-size: 1.8rem; color:#2563eb">QuantEdge</h1><p style="margin:0; font-size:0.75rem; color:#64748b">AI-POWERED ANALYTICS</p></div>', unsafe_allow_html=True)
     st.markdown("---")
     
-    # Check if ticker was selected from movers
-    if st.session_state.selected_from_movers:
-        default_value = st.session_state.current_ticker
-        st.session_state.selected_from_movers = False
-    else:
-        default_value = st.session_state.current_ticker
-    
-    # Search input
-    user_ticker_input = st.text_input(
-        "🔍 Search Stock",
-        value=default_value,
-        placeholder="e.g., AAPL, RELIANCE",
-        help="Enter any stock symbol"
-    ).upper()
-    
-    if user_ticker_input != st.session_state.current_ticker:
-        st.session_state.current_ticker = user_ticker_input
+    # SEARCH SECTION
+    st.subheader("Market Search")
+    user_input = st.text_input("Stock Ticker", value=st.session_state.current_ticker, placeholder="e.g. RELIANCE, AAPL", label_visibility="collapsed").upper()
+    if user_input != st.session_state.current_ticker:
+        st.session_state.current_ticker = user_input
         st.session_state.forecast_data = None
         st.session_state.evaluation_data = None
-    
-    st.markdown("---")
-    
-    # Prediction settings
-    st.subheader("⚙️ Forecast Settings")
-    prediction_days = st.slider("Forecast Days", 1, 30, 15)
-    
-    # Technical indicators
-    st.markdown("---")
-    st.subheader("📊 Technical Indicators")
-    
-    with st.expander("Moving Averages"):
-        col1, col2 = st.columns(2)
-        with col1:
-            ma_type = st.selectbox("Type", ["SMA", "EMA"])
-        with col2:
-            ma_period = st.selectbox("Period", [20, 50, 100, 200])
+        if 'trained_lstm' in st.session_state:
+            del st.session_state['trained_lstm']
+        st.rerun()
         
-        if st.button("Add MA", use_container_width=True):
-            st.session_state.ma_id_counter += 1
-            st.session_state.moving_averages.append({
-                "id": st.session_state.ma_id_counter,
-                "type": ma_type,
-                "period": ma_period
-            })
+    st.markdown("---")
+    
+    # QUICK INFO
+    if st.session_state.current_ticker:
+        st.info(f"Currently Analyzing: **{st.session_state.current_ticker}**")
+        if st.button("Clear Search", use_container_width=True):
+            st.session_state.current_ticker = ""
+            st.session_state.forecast_data = None
+            st.session_state.evaluation_data = None
+            if 'trained_lstm' in st.session_state:
+                del st.session_state['trained_lstm']
             st.rerun()
-    
-    # Display active MAs
-    if st.session_state.moving_averages:
-        for ma in st.session_state.moving_averages:
-            col1, col2 = st.columns([3, 1])
-            with col1:
-                st.info(f"{ma['period']}-Day {ma['type']}")
-            with col2:
-                if st.button("❌", key=f"del_ma_{ma['id']}"):
-                    st.session_state.moving_averages = [
-                        m for m in st.session_state.moving_averages 
-                        if m['id'] != ma['id']
-                    ]
-                    st.rerun()
-    
-    # Other indicators
-    show_bbands = st.checkbox("Bollinger Bands")
-    show_volume = st.checkbox("Volume")
-    show_rsi = st.checkbox("RSI")
-    show_macd = st.checkbox("MACD")
-    
-    # Market movers
-    st.markdown("---")
-    st.subheader("🌍 Market Movers")
-    market_choice = st.selectbox(
-        "Select Market",
-        ["S&P 500", "NASDAQ 100", "NIFTY 50"]
-    )
-    
-    # Footer
-    st.markdown("---")
-    st.caption("⚠️ For educational purposes only. Not financial advice.")
 
-# --- Main Content Area ---
-if not st.session_state.current_ticker:
-    # Welcome screen
-    st.title("Welcome to QuantEdge AI 🚀")
-    st.markdown("### AI-Powered Stock Analysis & Forecasting")
-    
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        st.info("📈 **Real-time Data**\nLive market prices and indicators")
-    with col2:
-        st.info("🤖 **AI Predictions**\nLSTM neural network forecasts")
-    with col3:
-        st.info("📊 **Technical Analysis**\nComprehensive indicators")
-    
     st.markdown("---")
-    st.markdown("### 👈 Enter a stock symbol in the sidebar to begin")
+    if st.button("Refresh Terminal Data", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
+    st.caption("QuantEdge AI v2.1 • LSTM Core")
+
+# ========================================
+# MAIN
+# ========================================
+if not st.session_state.current_ticker:
+    st.markdown("""
+        <div style="text-align:center;padding:5rem 2rem;background:white;border-radius:32px;border:1px solid #e2e8f0;margin-top:2rem;box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05); margin-bottom: 2rem">
+            <h1 style="font-size:3.5rem;font-weight:800;color:#1e293b;margin-bottom:1rem;letter-spacing:-1px">QuantEdge AI</h1>
+            <p style="font-size:1.5rem;color:#64748b;font-weight:400;max-width:600px;margin:0 auto">Predict the market with precision using advanced LSTM architecture and real-time analytics.</p>
+        </div>
+    """, unsafe_allow_html=True)
     
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        hero_input = st.text_input("Search Stock", key="hero_search", placeholder="Enter Ticker (e.g. BTC-USD, RELIANCE.NS)", label_visibility="collapsed")
+        if hero_input:
+            st.session_state.current_ticker = hero_input.upper()
+            st.rerun()
+        st.markdown("<p style='text-align:center; color:#94a3b8; font-size:0.9rem; margin-top:1rem'>Popular: AAPL, BTC-USD, RELIANCE.NS, TSLA</p>", unsafe_allow_html=True)
 else:
-    # Load data
-    data, info, backend_ticker = load_data(st.session_state.current_ticker)
-    
+    # DATA LOADING WITH CUSTOM LOADER
+    loader_placeholder = st.empty()
+    with loader_placeholder.container():
+        show_loading()
+        data, info, backend_ticker = load_data(st.session_state.current_ticker, period=st.session_state.current_period)
+    loader_placeholder.empty()
+
     if data is None:
-        st.error(f"❌ Unable to load data for '{st.session_state.current_ticker}'")
-        st.info("Please check the symbol and try again")
+        st.error("Data load failed. Please check the ticker symbol.")
     else:
-        # Add indicators
-        data = add_technical_indicators(data, st.session_state.moving_averages)
-        
-        # Company header
-        company_name = info.get('longName', st.session_state.current_ticker)
-        logo_url = info.get('logo_url', '')
-        if not logo_url:
-            website = info.get('website', '')
-            if website:
-                logo_url = f"https://www.google.com/s2/favicons?sz=64&domain={website}"
-        
+        df_plot = data.copy()
+        for ma in st.session_state.moving_averages:
+            col = f"{ma['type']}{ma['period']}"
+            if ma['type'] == 'SMA':
+                df_plot[col] = df_plot['Close'].rolling(ma['period'], min_periods=1).mean()
+            else:
+                df_plot[col] = df_plot['Close'].ewm(span=ma['period'], adjust=False).mean()
+
+        company_name = info.get('longName', backend_ticker)
+        logo = info.get('logo_url', "")
+         # TOP HEADER
         st.markdown(f'''
-            <div class="company-header">
-                <img class="company-logo" src="{logo_url}" onerror="this.style.display='none'">
+            <div style="display:flex;align-items:center;gap:1.5rem;margin-bottom:1.5rem;padding:1rem;background:white;border-radius:20px;border:1px solid #e2e8f0;box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
+                <img src="{logo or 'https://www.google.com/s2/favicons?sz=64&domain=yahoo.com'}" style="width:52px;height:52px;border-radius:12px;object-fit:contain;background:#f8fafc;padding:4px;">
                 <div>
-                    <h2 style="margin:0">{company_name}</h2>
-                    <p style="margin:0;color:#888">{backend_ticker}</p>
+                    <h2 style="margin:0;font-size:1.6rem;font-weight:700;color:#1e293b">{company_name}</h2>
+                    <span style="background:#eff6ff;color:#2563eb;padding:2px 10px;border-radius:6px;font-size:0.85rem;font-weight:600;">{backend_ticker}</span>
                 </div>
             </div>
         ''', unsafe_allow_html=True)
-        
-        # Tabs
-        tab1, tab2, tab3, tab4 = st.tabs([
-            "📊 Analysis", 
-            "🤖 AI Forecast", 
-            "🏢 Company Info", 
-            "📈 Model Performance"
-        ])
-        
+
+        # MAIN TABBED NAVIGATION
+        tab1, tab2, tab3, tab4 = st.tabs(["📉 Analysis", "🤖 AI Forecast", "🏢 Company", "📊 Evaluation"])
+
         with tab1:
-            # Key metrics
-            st.subheader("Key Metrics")
+            # CHART TOOLBAR
+            st.markdown("""<div style='background:#f8fafc; padding:0.5rem 1rem; border-radius:12px; border:1px solid #e2e8f0; margin-bottom:1rem'>
+                <p style='margin:0; font-size:0.7rem; color:#64748b; font-weight:600; text-transform:uppercase'>Chart Toolbar</p>
+            </div>""", unsafe_allow_html=True)
             
-            latest_price = data['Close'].iloc[-1]
-            prev_close = data['Close'].iloc[-2] if len(data) > 1 else latest_price
-            price_change = latest_price - prev_close
-            pct_change = (price_change / prev_close * 100) if prev_close != 0 else 0
+            # Toolbar Row 1: Timeframes & Indicators
+            t_col1, t_col2, t_col3 = st.columns([5, 2, 3])
+            with t_col1:
+                # Timeframe Pill Selector (using buttons)
+                c1, c2, c3, c4, c5, c6, c7, c8 = st.columns([1,1,1,1,1,1,1,1])
+                periods = {"1D": "1d", "5D": "5d", "1M": "1mo", "3M": "3mo", "6M": "6mo", "1Y": "1y", "5Y": "5y", "MAX": "max"}
+                for i, (label, p_code) in enumerate(periods.items()):
+                    with [c1, c2, c3, c4, c5, c6, c7, c8][i]:
+                        active_style = "background:#2563eb !important; color:white !important" if st.session_state.current_period == p_code else ""
+                        if st.button(label, key=f"tf_{p_code}", use_container_width=True):
+                            st.session_state.current_period = p_code
+                            st.session_state.forecast_data = None
+                            st.session_state.evaluation_data = None
+                            if 'trained_lstm' in st.session_state:
+                                del st.session_state['trained_lstm']
+                            st.rerun()
             
+            with t_col2:
+                chart_choice = st.selectbox("Chart Type", ["Candlestick", "Line"],
+                                            index=0 if st.session_state.chart_type == "Candlestick" else 1,
+                                            label_visibility="collapsed", key="chart_type_sel")
+                if chart_choice != st.session_state.chart_type:
+                    st.session_state.chart_type = chart_choice
+                    st.rerun()
+            
+            with t_col3:
+                selected_indicators = st.multiselect("Active Indicators", 
+                                                    ["SMA/EMA", "BBands", "VWAP", "RSI", "MACD", "ATR", "Volume"],
+                                                    default=["Volume"], 
+                                                    label_visibility="collapsed",
+                                                    placeholder="Add Indicators...")
+                
+            # Internal logic for toggles based on multiselect
+            show_mas = "SMA/EMA" in selected_indicators
+            show_bbands = "BBands" in selected_indicators
+            show_vwap = "VWAP" in selected_indicators
+            show_rsi = "RSI" in selected_indicators
+            show_macd = "MACD" in selected_indicators
+            show_atr = "ATR" in selected_indicators
+            show_volume = "Volume" in selected_indicators
+
+            st.markdown("---")
+
+            latest = df_plot['Close'].iloc[-1]
+            prev = df_plot['Close'].iloc[-2] if len(df_plot) > 1 else latest
+            change = latest - prev
+            pct = change / prev * 100 if prev != 0 else 0
             currency = "₹" if backend_ticker.endswith(".NS") else "$"
             
-            col1, col2, col3, col4 = st.columns(4)
-            with col1:
-                st.metric(
-                    "Current Price",
-                    f"{currency}{latest_price:,.2f}",
-                    f"{price_change:+.2f} ({pct_change:+.2f}%)"
-                )
-            with col2:
-                volume = data['Volume'].iloc[-1]
-                st.metric("Volume", f"{volume:,.0f}")
-            with col3:
-                high_52w = data['High'].tail(252).max() if len(data) > 252 else data['High'].max()
-                st.metric("52W High", f"{currency}{high_52w:,.2f}")
-            with col4:
-                low_52w = data['Low'].tail(252).min() if len(data) > 252 else data['Low'].min()
-                st.metric("52W Low", f"{currency}{low_52w:,.2f}")
+            m1, m2, m3, m4 = st.columns(4)
+            with m1: st.metric("Live Price", f"{currency}{latest:,.2f}", f"{change:+.2f} ({pct:+.2f}%)")
+            with m2: st.metric("24h Volume", f"{df_plot['Volume'].iloc[-1]:,.0f}")
+            with m3: st.metric("Period High", f"{currency}{df_plot['High'].max():,.2f}")
+            with m4: st.metric("Period Low", f"{currency}{df_plot['Low'].min():,.2f}")
+
+            rows = 1 + sum([show_volume, show_rsi, show_macd, show_atr])
+            fig = make_subplots(rows=rows, cols=1, shared_xaxes=True, vertical_spacing=0.03,
+                                row_heights=[0.6] + [0.4/(rows-1)]*(rows-1) if rows>1 else [1])
             
-            # Interactive chart
-            st.subheader("Price Chart")
-            
-            # Calculate number of subplots
-            num_subplots = 1 + sum([show_volume, show_rsi, show_macd])
-            heights = [0.6] + [0.4/(num_subplots-1)]*(num_subplots-1) if num_subplots > 1 else [1]
-            
-            fig = make_subplots(
-                rows=num_subplots, cols=1,
-                shared_xaxes=True,
-                vertical_spacing=0.03,
-                row_heights=heights,
-                subplot_titles=(['Price'] + 
-                               (['Volume'] if show_volume else []) +
-                               (['RSI'] if show_rsi else []) +
-                               (['MACD'] if show_macd else []))
-            )
-            
-            # Candlestick chart
-            fig.add_trace(
-                go.Candlestick(
-                    x=data['Date'],
-                    open=data['Open'],
-                    high=data['High'],
-                    low=data['Low'],
-                    close=data['Close'],
-                    name='Price'
-                ),
-                row=1, col=1
-            )
-            
-            # Moving averages
-            for ma in st.session_state.moving_averages:
-                col_name = f"{ma['type']}{ma['period']}"
-                if col_name in data.columns:
-                    fig.add_trace(
-                        go.Scatter(
-                            x=data['Date'],
-                            y=data[col_name],
-                            name=f"{ma['period']}-Day {ma['type']}",
-                            line=dict(width=1)
-                        ),
-                        row=1, col=1
-                    )
-            
-            # Bollinger Bands
-            if show_bbands and 'BB_Upper' in data.columns:
-                fig.add_trace(
-                    go.Scatter(
-                        x=data['Date'],
-                        y=data['BB_Upper'],
-                        name='BB Upper',
-                        line=dict(color='gray', width=1, dash='dash')
-                    ),
-                    row=1, col=1
-                )
-                fig.add_trace(
-                    go.Scatter(
-                        x=data['Date'],
-                        y=data['BB_Lower'],
-                        name='BB Lower',
-                        line=dict(color='gray', width=1, dash='dash'),
-                        fill='tonexty',
-                        fillcolor='rgba(128,128,128,0.1)'
-                    ),
-                    row=1, col=1
-                )
-            
-            current_row = 2
-            
-            # Volume
-            if show_volume:
-                colors = ['red' if data['Close'].iloc[i] < data['Open'].iloc[i] else 'green' 
-                         for i in range(len(data))]
-                fig.add_trace(
-                    go.Bar(
-                        x=data['Date'],
-                        y=data['Volume'],
-                        name='Volume',
-                        marker_color=colors
-                    ),
-                    row=current_row, col=1
-                )
-                current_row += 1
-            
-            # RSI
-            if show_rsi and 'RSI' in data.columns:
-                fig.add_trace(
-                    go.Scatter(
-                        x=data['Date'],
-                        y=data['RSI'],
-                        name='RSI',
-                        line=dict(color='purple')
-                    ),
-                    row=current_row, col=1
-                )
-                fig.add_hline(y=70, line_dash="dash", line_color="red", row=current_row, col=1)
-                fig.add_hline(y=30, line_dash="dash", line_color="green", row=current_row, col=1)
-                current_row += 1
-            
-            # MACD
-            if show_macd and 'MACD' in data.columns:
-                fig.add_trace(
-                    go.Scatter(
-                        x=data['Date'],
-                        y=data['MACD'],
-                        name='MACD',
-                        line=dict(color='blue')
-                    ),
-                    row=current_row, col=1
-                )
-                fig.add_trace(
-                    go.Scatter(
-                        x=data['Date'],
-                        y=data['MACD_Signal'],
-                        name='Signal',
-                        line=dict(color='red')
-                    ),
-                    row=current_row, col=1
-                )
-            
-            # Update layout
-            fig.update_layout(
-                height=700,
-                xaxis_rangeslider_visible=False,
-                showlegend=True,
-                hovermode='x unified',
-                template='plotly_dark'
-            )
-            fig.update_xaxes(showgrid=True, gridwidth=1, gridcolor='#2C344B')
-            fig.update_yaxes(showgrid=True, gridwidth=1, gridcolor='#2C344B')
-            
-            st.plotly_chart(fig, use_container_width=True)
-            
-            # Market Movers Section
-            st.markdown("---")
-            st.subheader(f"📊 {market_choice} Market Movers")
-            
-            with st.spinner("Loading market data..."):
-                market_tickers = get_market_tickers(market_choice)
-                gainers, losers = get_market_movers(market_tickers)
-            
-            if not gainers.empty and not losers.empty:
-                col1, col2 = st.columns(2)
-                
-                with col1:
-                    st.markdown("### 🚀 Top Gainers")
-                    for ticker, change in gainers.items():
-                        render_mover_card(ticker, change, is_gainer=True)
-                
-                with col2:
-                    st.markdown("### 📉 Top Losers")
-                    for ticker, change in losers.items():
-                        render_mover_card(ticker, change, is_gainer=False)
+            if st.session_state.chart_type == "Line":
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=df_plot['Close'], name='Price', line=dict(color='#2563eb', width=2)), row=1, col=1)
             else:
-                st.info("Market data is updating. Please refresh in a moment.")
-        
+                fig.add_trace(go.Candlestick(x=df_plot['Date'], open=df_plot['Open'], high=df_plot['High'],
+                                             low=df_plot['Low'], close=df_plot['Close'], name='Price',
+                                             increasing_line_color='#10b981', decreasing_line_color='#ef4444'), row=1, col=1)
+            
+            if show_mas:
+                # Add MA Controls inside the tab if MAs are enabled? 
+                # For now just use existing list and show a small button to add more
+                for ma in st.session_state.moving_averages:
+                    col = f"{ma['type']}{ma['period']}"
+                    if col in df_plot.columns:
+                        fig.add_trace(go.Scatter(x=df_plot['Date'], y=df_plot[col], name=col, line=dict(width=1.5)), row=1, col=1)
+                
+                with st.expander("MA Settings"):
+                    c1, c2, c3 = st.columns([2,2,1])
+                    with c1: mt = st.selectbox("Type", ["SMA", "EMA"], key="ma_tab_type")
+                    with c2: mp = st.selectbox("Period", [20, 50, 100, 200], key="ma_tab_period")
+                    with c3:
+                        if st.button("Add", use_container_width=True):
+                            st.session_state.ma_id_counter += 1
+                            st.session_state.moving_averages.append({"id": st.session_state.ma_id_counter, "type": mt, "period": mp})
+                            st.rerun()
+
+            if show_bbands:
+                bb_u = df_plot['Close'].rolling(20).mean() + 2*df_plot['Close'].rolling(20).std()
+                bb_l = df_plot['Close'].rolling(20).mean() - 2*df_plot['Close'].rolling(20).std()
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=bb_u, name='BB Upper', line=dict(color='rgba(173,216,230,0.4)', dash='dash')), row=1, col=1)
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=bb_l, name='BB Lower', line=dict(color='rgba(173,216,230,0.4)', dash='dash'), fill='tonexty'), row=1, col=1)
+            
+            if show_vwap:
+                vwap = (df_plot['Close'] * df_plot['Volume']).cumsum() / df_plot['Volume'].cumsum()
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=vwap, name='VWAP', line=dict(color='#f43f5e', width=1.5, dash='dot')), row=1, col=1)
+
+            r = 2
+            if show_volume:
+                colors = ['#ef4444' if row['Open'] > row['Close'] else '#10b981' for _, row in df_plot.iterrows()]
+                fig.add_trace(go.Bar(x=df_plot['Date'], y=df_plot['Volume'], name='Volume', marker_color=colors, opacity=0.5), row=r, col=1); r += 1
+            if show_rsi:
+                delta = df_plot['Close'].diff()
+                up = delta.clip(lower=0).rolling(14).mean()
+                down = (-delta.clip(upper=0)).rolling(14).mean()
+                rsi = 100 - (100 / (1 + up/down))
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=rsi, name='RSI (14)', line=dict(color='#8b5cf6')), row=r, col=1)
+                fig.add_hline(y=70, line_dash="dash", line_color="#ef4444", row=r, col=1)
+                fig.add_hline(y=30, line_dash="dash", line_color="#10b981", row=r, col=1); r += 1
+            if show_macd:
+                ema12 = df_plot['Close'].ewm(span=12, adjust=False).mean()
+                ema26 = df_plot['Close'].ewm(span=26, adjust=False).mean()
+                macd = ema12 - ema26
+                signal = macd.ewm(span=9, adjust=False).mean()
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=macd, name='MACD', line=dict(color='#2563eb')), row=r, col=1)
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=signal, name='Signal', line=dict(color='#f59e0b', dash='dot')), row=r, col=1)
+                r += 1
+            if show_atr:
+                tr = pd.concat([df_plot['High']-df_plot['Low'], (df_plot['High']-df_plot['Close'].shift()).abs(), (df_plot['Low']-df_plot['Close'].shift()).abs()], axis=1).max(axis=1)
+                atr = tr.rolling(14).mean()
+                fig.add_trace(go.Scatter(x=df_plot['Date'], y=atr, name='ATR (14)', line=dict(color='#64748b')), row=r, col=1)
+                r += 1
+            
+            fig.update_layout(height=800, xaxis_rangeslider_visible=False, template='plotly_white', margin=dict(t=0, b=0, l=0, r=0))
+            st.plotly_chart(fig, use_container_width=True)
+
         with tab2:
-            st.subheader("🤖 AI-Powered Price Forecast")
+            st.subheader("🤖 LSTM AI Forecasting")
             
-            col1, col2 = st.columns([3, 1])
-            with col1:
-                st.info(f"📊 Forecast period: **{prediction_days} days** | Model: **LSTM Neural Network**")
-            with col2:
-                if st.button("🚀 Generate Forecast", use_container_width=True):
-                    with st.spinner("Training AI model and generating predictions..."):
-                        model, scaler = get_trained_model(data)
-                        
-                        if model is None:
-                            st.error("Insufficient data for model training")
-                        else:
-                            # Prepare data for prediction
-                            close_data = data[['Close']].values
-                            scaled_data = scaler.transform(close_data)
-                            
-                            # Generate predictions
-                            last_sequence = scaled_data[-TIME_STEP:]
-                            predictions = []
-                            current_batch = last_sequence.reshape(1, TIME_STEP, 1)
-                            
-                            for _ in range(prediction_days):
-                                next_pred = model.predict(current_batch, verbose=0)[0][0]
-                                predictions.append(next_pred)
-                                current_batch = np.append(current_batch[:, 1:, :], [[[next_pred]]], axis=1)
-                            
-                            # Inverse transform predictions
-                            predictions = scaler.inverse_transform(np.array(predictions).reshape(-1, 1))
-                            
-                            # Create forecast dataframe
-                            last_date = data['Date'].iloc[-1]
-                            future_dates = pd.date_range(start=last_date + timedelta(days=1), 
-                                                        periods=prediction_days, freq='D')
-                            
-                            df_forecast = pd.DataFrame({
-                                'Date': future_dates,
-                                'Forecast': predictions.flatten()
-                            })
-                            
-                            st.session_state.forecast_data = {
-                                'df_forecast': df_forecast,
-                                'latest_price': latest_price,
-                                'currency': currency
-                            }
-                            st.success("✅ Forecast generated successfully!")
+            # Check if cache is valid for current ticker and period
+            cache_valid = False
+            if 'trained_lstm' in st.session_state:
+                c_model, c_scaler, c_cols, c_last_close, c_eval_metrics, c_ticker, c_period = st.session_state['trained_lstm']
+                if c_ticker == backend_ticker and c_period == st.session_state.current_period:
+                    cache_valid = True
             
-            # Display forecast if available
-            if st.session_state.forecast_data:
-                forecast_info = st.session_state.forecast_data
-                df_forecast = forecast_info['df_forecast']
+            prediction_days = st.slider("Forecast Horizon (Days)", 1, MAX_PRED_DAYS, 15)
+            
+            col_btn1, col_btn2 = st.columns(2)
+            with col_btn1:
+                train_clicked = st.button("Train Model", use_container_width=True, type="primary" if not cache_valid else "secondary")
+            with col_btn2:
+                clear_clicked = st.button("Clear Model Cache", use_container_width=True)
                 
-                # Forecast metrics
-                st.markdown("### Forecast Analysis")
+            if clear_clicked:
+                if 'trained_lstm' in st.session_state:
+                    del st.session_state['trained_lstm']
+                st.session_state.forecast_data = None
+                st.rerun()
                 
-                col1, col2, col3, col4 = st.columns(4)
+            if train_clicked:
+                with st.spinner("Training LSTM model on historical data (this may take up to a minute)..."):
+                    model, scaler, cols, last_close, eval_metrics = get_lstm_model(data)
+                    if model is not None:
+                        st.session_state['trained_lstm'] = (model, scaler, cols, last_close, eval_metrics, backend_ticker, st.session_state.current_period)
+                        st.session_state.evaluation_data = {
+                            **eval_metrics,
+                            'currency': currency,
+                            'ticker': backend_ticker,
+                            'period': st.session_state.current_period
+                        }
+                        cache_valid = True
+                        st.success("Model trained successfully!")
+                        st.rerun()
+                    else:
+                        st.error("Not enough data to train LSTM model.")
+            
+            if cache_valid:
+                # If cached model exists, run prediction automatically if needed
+                model, scaler, cols, last_close, eval_metrics, _, _ = st.session_state['trained_lstm']
                 
-                with col1:
-                    target_price = df_forecast['Forecast'].iloc[-1]
-                    st.metric(
-                        "Target Price",
-                        f"{forecast_info['currency']}{target_price:,.2f}",
-                        f"{(target_price/forecast_info['latest_price']-1)*100:+.1f}%"
-                    )
+                run_pred = False
+                if st.session_state.forecast_data is None:
+                    run_pred = True
+                else:
+                    fd = st.session_state.forecast_data
+                    if len(fd['df_forecast']) != prediction_days:
+                        run_pred = True
                 
-                with col2:
-                    max_price = df_forecast['Forecast'].max()
-                    st.metric(
-                        "Forecast High",
-                        f"{forecast_info['currency']}{max_price:,.2f}"
-                    )
+                if run_pred:
+                    with st.spinner("Generating prediction trajectory..."):
+                        preds = predict_lstm(model, scaler, cols, data, prediction_days, last_close)
+                        dates = pd.date_range(data['Date'].iloc[-1] + timedelta(days=1), periods=prediction_days, freq='B')
+                        df_f = pd.DataFrame({'Date': dates, 'Forecast': preds})
+                        st.session_state.forecast_data = {'df_forecast': df_f, 'latest_price': latest, 'currency': currency}
+            
+            if st.session_state.get('forecast_data'):
+                f = st.session_state.forecast_data
+                c1, c2, c3, c4 = st.columns(4)
+                with c1: st.metric("Target", f"{f['currency']}{f['df_forecast']['Forecast'].iloc[-1]:,.2f}")
+                with c2: st.metric("Max High", f"{f['currency']}{f['df_forecast']['Forecast'].max():,.2f}")
+                with c3: st.metric("Min Low", f"{f['currency']}{f['df_forecast']['Forecast'].min():,.2f}")
+                with c4: st.metric("Trend", "Bullish" if f['df_forecast']['Forecast'].iloc[-1] > latest else "Bearish")
                 
-                with col3:
-                    min_price = df_forecast['Forecast'].min()
-                    st.metric(
-                        "Forecast Low",
-                        f"{forecast_info['currency']}{min_price:,.2f}"
-                    )
-                
-                with col4:
-                    trend = "📈 Bullish" if target_price > forecast_info['latest_price'] else "📉 Bearish"
-                    st.metric("Trend", trend)
-                
-                # AI Rating Gauge
-                col1, col2 = st.columns([2, 1])
-                
-                with col1:
-                    # Forecast chart
-                    fig_forecast = go.Figure()
-                    
-                    # Historical prices
-                    fig_forecast.add_trace(go.Scatter(
-                        x=data['Date'],
-                        y=data['Close'],
-                        name='Historical',
-                        line=dict(color='#4A90E2', width=2)
-                    ))
-                    
-                    # Forecast
-                    fig_forecast.add_trace(go.Scatter(
-                        x=df_forecast['Date'],
-                        y=df_forecast['Forecast'],
-                        name='AI Forecast',
-                        line=dict(color='#FFA500', width=2, dash='dash')
-                    ))
-                    
-                    # Add connection line
-                    connection_x = [data['Date'].iloc[-1], df_forecast['Date'].iloc[0]]
-                    connection_y = [data['Close'].iloc[-1], df_forecast['Forecast'].iloc[0]]
-                    fig_forecast.add_trace(go.Scatter(
-                        x=connection_x,
-                        y=connection_y,
-                        line=dict(color='#FFA500', width=1, dash='dot'),
-                        showlegend=False
-                    ))
-                    
-                    fig_forecast.update_layout(
-                        title="Price Forecast",
-                        yaxis_title=f"Price ({forecast_info['currency']})",
-                        height=400,
-                        template='plotly_dark',
-                        hovermode='x unified'
-                    )
-                    
-                    st.plotly_chart(fig_forecast, use_container_width=True)
-                
-                with col2:
-                    st.markdown("### AI Recommendation")
-                    gauge_fig = create_prediction_gauge(df_forecast, forecast_info['latest_price'])
-                    if gauge_fig:
-                        st.plotly_chart(gauge_fig, use_container_width=True)
-                    
-                    # Confidence metrics
-                    st.markdown("### Confidence Factors")
-                    confidence_score = min(95, 70 + len(data) / 100)  # Simple confidence calculation
-                    st.progress(confidence_score / 100)
-                    st.caption(f"Model Confidence: {confidence_score:.0f}%")
-        
+                ccol1, ccol2 = st.columns([2, 1])
+                with ccol1:
+                    fig = go.Figure()
+                    fig.add_trace(go.Scatter(x=data['Date'], y=data['Close'], name='Historical', line=dict(color='#3b82f6', width=2)))
+                    fig.add_trace(go.Scatter(x=f['df_forecast']['Date'], y=f['df_forecast']['Forecast'], name='Forecast', line=dict(color='#f59e0b', width=2, dash='dash')))
+                    fig.update_layout(title="AI Price Forecast", height=450, template='plotly_white')
+                    st.plotly_chart(fig, use_container_width=True)
+                with ccol2:
+                    gauge = create_prediction_gauge(f['df_forecast'], f['latest_price'])
+                    if gauge: st.plotly_chart(gauge, use_container_width=True)
+
         with tab3:
-            st.subheader("🏢 Company Information")
+            st.subheader("🏢 Company Profile & Market Statistics")
             
-            if info:
-                col1, col2 = st.columns([1, 2])
-                
-                with col1:
-                    st.markdown("### Overview")
+            # Calculate robust statistics from historical data
+            currency = "₹" if backend_ticker.endswith(".NS") else "$"
+            high_52w = data['High'].max()
+            low_52w = data['Low'].min()
+            avg_vol = data['Volume'].mean()
+            
+            # Volatility calculation
+            log_returns = np.log(data['Close'] / data['Close'].shift(1).replace(0, 1))
+            daily_vol = log_returns.dropna().std()
+            annual_vol = daily_vol * np.sqrt(252) * 100 if not np.isnan(daily_vol) else 0.0
+            
+            col1, col2 = st.columns([1, 2])
+            with col1:
+                st.markdown("### Profile Info")
+                if info and any(k in info for k in ['sector', 'industry', 'website']):
+                    st.write(f"**Company Name:** {info.get('longName', backend_ticker)}")
                     st.write(f"**Sector:** {info.get('sector', 'N/A')}")
                     st.write(f"**Industry:** {info.get('industry', 'N/A')}")
-                    st.write(f"**Country:** {info.get('country', 'N/A')}")
-                    st.write(f"**Employees:** {info.get('fullTimeEmployees', 'N/A'):,}" 
-                            if info.get('fullTimeEmployees') else "**Employees:** N/A")
-                    
                     website = info.get('website', '')
-                    if website:
-                        st.write(f"**Website:** [{website}]({website})")
+                    if website: st.write(f"**Website:** [{website}]({website})")
+                else:
+                    st.write(f"**Company Name:** {company_name}")
+                    st.write("**Sector:** Not Available")
+                    st.write("**Industry:** Not Available")
+                    st.info("Yahoo Finance profile details are not available for this ticker. Standard market metrics are shown below.")
+            
+            with col2:
+                st.markdown("### Business Summary")
+                if info and info.get('longBusinessSummary'):
+                    summary = info.get('longBusinessSummary')
+                    st.write(summary[:1000] + "..." if len(summary) > 1000 else summary)
+                else:
+                    st.write("No business summary is currently available for this stock. Please refer to standard market indices or the official stock exchange website for details.")
+            
+            st.markdown("---")
+            st.markdown("### Historical Stats & Key Financials")
+            
+            # Key Financials & Market Stats Row 1 (Historical calculations from loaded data)
+            st.markdown("#### Calculated Market Statistics")
+            ms1, ms2, ms3, ms4 = st.columns(4)
+            with ms1:
+                st.metric("Period High", f"{currency}{high_52w:,.2f}")
+                st.caption("Maximum stock price during the selected period.")
+            with ms2:
+                st.metric("Period Low", f"{currency}{low_52w:,.2f}")
+                st.caption("Minimum stock price during the selected period.")
+            with ms3:
+                st.metric("Avg Daily Volume", f"{avg_vol:,.0f}")
+                st.caption("Average shares traded daily during this period.")
+            with ms4:
+                st.metric("Annual Volatility", f"{annual_vol:.2f}%")
+                st.caption("Annualized volatility based on daily log returns.")
                 
-                with col2:
-                    summary = info.get('longBusinessSummary', 'No description available.')
-                    st.markdown("### Business Summary")
-                    st.write(summary[:500] + "..." if len(summary) > 500 else summary)
+            st.markdown("---")
+            
+            # Key Financials Row 2 (Yahoo Finance stats)
+            if info and any(k in info for k in ['marketCap', 'trailingPE', 'totalRevenue', 'profitMargins']):
+                st.markdown("#### Yahoo Finance Financials")
+                m1, m2, m3, m4 = st.columns(4)
+                with m1:
+                    mcap = info.get('marketCap')
+                    st.metric("Market Cap", f"${mcap/1e9:.2f}B" if mcap else "N/A")
+                with m2:
+                    pe = info.get('trailingPE')
+                    st.metric("P/E Ratio", f"{pe:.2f}" if pe else "N/A")
+                with m3:
+                    rev = info.get('totalRevenue')
+                    st.metric("Total Revenue", f"${rev/1e9:.2f}B" if rev else "N/A")
+                with m4:
+                    margin = info.get('profitMargins')
+                    st.metric("Profit Margin", f"{margin*100:.1f}%" if margin else "N/A")
+
+        with tab4:
+            st.subheader("📊 Model Performance Evaluation")
+            
+            # Check if evaluation data is valid for current ticker and period
+            eval_valid = False
+            if st.session_state.evaluation_data is not None:
+                if (st.session_state.evaluation_data.get('ticker') == backend_ticker and 
+                    st.session_state.evaluation_data.get('period') == st.session_state.current_period):
+                    eval_valid = True
+            
+            if not eval_valid:
+                st.info("The LSTM model has not been trained for this symbol and period yet. Click the button below to train the model and generate performance metrics.")
+                eval_train_clicked = st.button("Train and Evaluate Model", use_container_width=True, type="primary")
+                if eval_train_clicked:
+                    with st.spinner("Training LSTM model on historical data (this may take up to a minute)..."):
+                        model, scaler, cols, last_close, eval_metrics = get_lstm_model(data)
+                        if model is not None:
+                            st.session_state['trained_lstm'] = (model, scaler, cols, last_close, eval_metrics, backend_ticker, st.session_state.current_period)
+                            st.session_state.evaluation_data = {
+                                **eval_metrics, 
+                                'currency': currency,
+                                'ticker': backend_ticker,
+                                'period': st.session_state.current_period
+                            }
+                            eval_valid = True
+                            st.success("Model trained and evaluated successfully!")
+                            st.rerun()
+                        else:
+                            st.error("Not enough data to train LSTM model.")
+            
+            if eval_valid and st.session_state.evaluation_data:
+                e = st.session_state.evaluation_data
+                
+                # Detailed metrics cards
+                c1, c2, c3, c4 = st.columns(4)
+                with c1: 
+                    st.metric("RMSE (Root Mean Squared Error)", f"{e['currency']}{e['rmse']:.2f}")
+                    st.caption("Standard deviation of the residuals. Lower is better.")
+                with c2: 
+                    st.metric("R² Score (Coeff. of Det.)", f"{e['r2']:.3f}")
+                    st.caption("Proportion of variance explained by model. Closer to 1.0 is better.")
+                with c3: 
+                    st.metric("MAE (Mean Absolute Error)", f"{e['currency']}{e['mae']:.2f}")
+                    st.caption("Average absolute difference between actual & predicted. Lower is better.")
+                with c4: 
+                    st.metric("Directional Accuracy", f"{e['dir_accuracy']:.1f}%")
+                    st.caption("Percentage of times model correctly predicted price direction.")
                 
                 st.markdown("---")
-                st.markdown("### Financial Metrics")
                 
-                col1, col2, col3, col4 = st.columns(4)
-                
-                with col1:
-                    market_cap = info.get('marketCap', 0)
-                    if market_cap:
-                        st.metric("Market Cap", f"${market_cap/1e9:.2f}B" if market_cap > 1e9 else f"${market_cap/1e6:.2f}M")
-                    pe_ratio = info.get('trailingPE', 0)
-                    if pe_ratio:
-                        st.metric("P/E Ratio", f"{pe_ratio:.2f}")
-                
-                with col2:
-                    eps = info.get('trailingEps', 0)
-                    if eps:
-                        st.metric("EPS", f"${eps:.2f}")
-                    div_yield = info.get('dividendYield', 0)
-                    if div_yield:
-                        st.metric("Dividend Yield", f"{div_yield*100:.2f}%")
-                
-                with col3:
-                    beta = info.get('beta', 0)
-                    if beta:
-                        st.metric("Beta", f"{beta:.2f}")
-                    revenue = info.get('totalRevenue', 0)
-                    if revenue:
-                        st.metric("Revenue", f"${revenue/1e9:.2f}B" if revenue > 1e9 else f"${revenue/1e6:.2f}M")
-                
-                with col4:
-                    profit_margin = info.get('profitMargins', 0)
-                    if profit_margin:
-                        st.metric("Profit Margin", f"{profit_margin*100:.1f}%")
-                    roe = info.get('returnOnEquity', 0)
-                    if roe:
-                        st.metric("ROE", f"{roe*100:.1f}%")
-            else:
-                st.info("Company information not available")
-        
-        with tab4:
-            st.subheader("📈 Model Performance Evaluation")
-            
-            st.markdown("""
-            Evaluate the AI model's accuracy by testing it on historical data. 
-            The model will be trained on 80% of the data and tested on the remaining 20%.
-            """)
-            
-            if st.button("🧪 Evaluate Model", use_container_width=True):
-                with st.spinner("Evaluating model performance..."):
-                    model, scaler = get_trained_model(data)
-                    
-                    if model is None:
-                        st.error("Insufficient data for evaluation")
-                    else:
-                        # Prepare test data
-                        close_data = data[['Close']].values
-                        scaled_data = scaler.transform(close_data)
-                        
-                        train_size = int(len(scaled_data) * 0.8)
-                        test_data = scaled_data[train_size - TIME_STEP:]
-                        
-                        X_test, y_test = [], []
-                        for i in range(TIME_STEP, len(test_data)):
-                            X_test.append(test_data[i-TIME_STEP:i, 0])
-                            y_test.append(test_data[i, 0])
-                        
-                        if len(X_test) > 0:
-                            X_test = np.array(X_test).reshape(-1, TIME_STEP, 1)
-                            y_test = np.array(y_test)
-                            
-                            # Make predictions
-                            predictions = model.predict(X_test, verbose=0)
-                            
-                            # Inverse transform
-                            predictions = scaler.inverse_transform(predictions)
-                            y_test_actual = scaler.inverse_transform(y_test.reshape(-1, 1))
-                            
-                            # Calculate metrics
-                            rmse = np.sqrt(mean_squared_error(y_test_actual, predictions))
-                            r2 = r2_score(y_test_actual, predictions)
-                            mae = np.mean(np.abs(y_test_actual - predictions))
-                            
-                            # Calculate directional accuracy
-                            if len(predictions) > 1:
-                                actual_direction = np.diff(y_test_actual.flatten()) > 0
-                                pred_direction = np.diff(predictions.flatten()) > 0
-                                dir_accuracy = np.mean(actual_direction == pred_direction) * 100
-                            else:
-                                dir_accuracy = 0
-                            
-                            st.session_state.evaluation_data = {
-                                'rmse': rmse,
-                                'r2': r2,
-                                'mae': mae,
-                                'dir_accuracy': dir_accuracy,
-                                'predictions': predictions,
-                                'actual': y_test_actual,
-                                'currency': currency
-                            }
-                            st.success("✅ Evaluation complete!")
-            
-            # Display evaluation results
-            if st.session_state.evaluation_data:
-                eval_data = st.session_state.evaluation_data
-                
-                st.markdown("### Performance Metrics")
-                
-                col1, col2, col3, col4 = st.columns(4)
-                
-                with col1:
-                    st.metric(
-                        "RMSE",
-                        f"{eval_data['currency']}{eval_data['rmse']:.2f}",
-                        help="Root Mean Square Error - Lower is better"
-                    )
-                
-                with col2:
-                    st.metric(
-                        "R² Score",
-                        f"{eval_data['r2']:.3f}",
-                        help="Coefficient of determination - Closer to 1 is better"
-                    )
-                
-                with col3:
-                    st.metric(
-                        "MAE",
-                        f"{eval_data['currency']}{eval_data['mae']:.2f}",
-                        help="Mean Absolute Error - Lower is better"
-                    )
-                
-                with col4:
-                    st.metric(
-                        "Direction Accuracy",
-                        f"{eval_data['dir_accuracy']:.1f}%",
-                        help="Percentage of correct trend predictions"
-                    )
-                
-                # Actual vs Predicted chart
-                st.markdown("### Actual vs Predicted Prices")
-                
-                fig_eval = go.Figure()
-                
-                fig_eval.add_trace(go.Scatter(
-                    y=eval_data['actual'].flatten(),
-                    name='Actual',
-                    line=dict(color='#4A90E2', width=2)
-                ))
-                
-                fig_eval.add_trace(go.Scatter(
-                    y=eval_data['predictions'].flatten(),
-                    name='Predicted',
-                    line=dict(color='#FFA500', width=2)
-                ))
-                
-                fig_eval.update_layout(
-                    title="Model Performance on Test Data",
-                    yaxis_title=f"Price ({eval_data['currency']})",
-                    xaxis_title="Time Steps",
-                    height=400,
-                    template='plotly_dark',
-                    hovermode='x unified'
-                )
-                
-                st.plotly_chart(fig_eval, use_container_width=True)
-                
-                # Error distribution
-                st.markdown("### Prediction Error Distribution")
-                
-                errors = eval_data['predictions'].flatten() - eval_data['actual'].flatten()
-                
-                fig_hist = go.Figure()
-                fig_hist.add_trace(go.Histogram(
-                    x=errors,
-                    nbinsx=30,
-                    name='Error Distribution',
-                    marker_color='#4A90E2'
-                ))
-                
-                fig_hist.update_layout(
-                    title="Distribution of Prediction Errors",
-                    xaxis_title=f"Error ({eval_data['currency']})",
-                    yaxis_title="Frequency",
-                    height=300,
-                    template='plotly_dark'
-                )
-                
-                st.plotly_chart(fig_hist, use_container_width=True)
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(y=e['actual'], name='Actual Price', line=dict(color='#3b82f6', width=2)))
+                fig.add_trace(go.Scatter(y=e['predictions'], name='Predicted Price', line=dict(color='#f59e0b', width=2, dash='dot')))
+                fig.update_layout(title="LSTM One-Step-Ahead Prediction vs Actual Price", 
+                                  height=450, 
+                                  template='plotly_white',
+                                  xaxis_title="Test Datapoints (Days)",
+                                  yaxis_title=f"Price ({e['currency']})")
+                st.plotly_chart(fig, use_container_width=True)
